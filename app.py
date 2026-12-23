@@ -283,34 +283,104 @@ for msg in st.session_state.doc_memory[index_id]:
 # -------------------------
 # Ask question
 # -------------------------
-if st.session_state.qa_chain:
+if st.session_state.qa_chain is not None:
     user_input = st.chat_input("Ask something about your documents...")
 
     if user_input:
-        # Save user message
-        st.session_state.doc_memory[index_id].append(
-            {"role": "user", "content": user_input}
+        messages = st.session_state.doc_memory[index_id]
+
+        # Display current user question immediately
+        with st.chat_message("user"):
+            st.markdown(user_input)
+
+        # Handle greetings without searching FAISS
+        greeting = r"(?:hi+|hello+|hey+|namaste|good morning|good evening)[\s!.,?👋]*"
+
+        if re.fullmatch(greeting, user_input.strip(), re.I):
+
+            reply = "Hi! What would you like to know about your documents?"
+
+            messages.extend([
+                {
+                    "role": "user",
+                    "content": user_input,
+                    "skip_history": True
+                },
+                {
+                    "role": "assistant",
+                    "content": reply,
+                    "skip_history": True
+                }
+            ])
+
+            with st.chat_message("assistant"):
+                st.markdown(reply)
+
+            st.stop()
+
+        # Automatically detect follow-up questions
+        text = " ".join(user_input.lower().split()).rstrip("?.!")
+
+        follow_up = re.search(
+            r"^(?:what about|how about|same for|and|is it|does it)\b|"
+            r"\bif (?:it|that|this)\b|"
+            r"\b(?:it|this|that|them|those|the same)(?: too| again)?$|"
+            r"^(?:why|when|how long|how long does it take|tell me more|"
+            r"explain more|what next|then what)$",
+            text,
         )
 
+        # Default to independent search
+        chat_history = []
+
+        # Automatically use memory for follow-ups
+        if follow_up:
+            prior = [
+                m for m in messages
+                if not m.get("skip_history")
+            ]
+
+            chat_history = memory_to_tuples(
+                prior,
+                max_turns=1
+            )
+
+        # Save current question
+        messages.append({
+            "role": "user",
+            "content": user_input
+        })
+
+        # Run RAG pipeline
         with st.chat_message("assistant"):
             with st.spinner("Thinking..."):
-                history_text = chat_history_to_text(
-                    st.session_state.doc_memory[index_id],
-                    max_turns=8
-                )
-                chat_history = memory_to_tuples(
-                    st.session_state.doc_memory[index_id],
-                    max_turns=8
-                )
-                result = st.session_state.qa_chain({
+
+                result = st.session_state.qa_chain.invoke({
                     "question": user_input,
                     "chat_history": chat_history
-               })
+                })
 
             answer = result.get("answer", "").strip()
             sources = result.get("source_documents", [])
 
+            # Display actual retrieval query
+            if debug_retriever:
+                st.write("Original question", user_input)
+                st.write(
+                    "Previous exchange used",
+                    "Yes" if chat_history else "No"
+                )
 
+                st.write(
+                    "Actual search query",
+                    result["generated_question"]
+                )
+
+                st.write(
+                    "Raw model answer",
+                    answer or "(empty)"
+                )
+                
 
             if not answer:
                 answer = "I don't know based on the document."
